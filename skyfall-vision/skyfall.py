@@ -1,0 +1,117 @@
+"""Command-line workflow for the Skyfall airframe detector."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from dataset import validate_dataset, write_dataset_config
+
+
+PRETRAINED_MODEL = "yolo11n.pt"
+
+
+def _positive_int(value):
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
+def _local_file(value):
+    path = Path(value).resolve()
+    if not path.is_file():
+        raise argparse.ArgumentTypeError(f"file does not exist: {path}")
+    return path
+
+
+def _model_options(parser):
+    parser.add_argument("--imgsz", type=_positive_int, default=640)
+    parser.add_argument("--device", default="cpu", help="cpu or a GPU device such as 0")
+    parser.add_argument("--runs", type=Path, default=Path("runs"))
+
+
+def _parser():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    validate = commands.add_parser("validate", help="check dataset files, labels, and sessions")
+    train = commands.add_parser("train", help="fine-tune YOLO11n using the train and val splits")
+    evaluate = commands.add_parser("evaluate", help="evaluate a checkpoint on the test split")
+    for command in (validate, train, evaluate):
+        command.add_argument("--dataset", type=Path, required=True, help="dataset root")
+    for command in (train, evaluate):
+        _model_options(command)
+    train.add_argument("--epochs", type=_positive_int, default=30)
+    train.add_argument("--seed", type=int, default=42)
+    evaluate.add_argument("--checkpoint", type=_local_file, required=True)
+    return parser
+
+
+def _validate(root):
+    counts, errors = validate_dataset(root)
+    for split, count in counts.items():
+        print(f"{split}: {count['positive']} positive, {count['negative']} negative")
+    for error in errors:
+        print(error, file=sys.stderr)
+    return not errors
+
+
+def _train(args, config):
+    from ultralytics import YOLO
+
+    model = YOLO(PRETRAINED_MODEL, task="detect")
+    model.train(
+        data=str(config),
+        epochs=args.epochs,
+        imgsz=args.imgsz,
+        device=args.device,
+        seed=args.seed,
+        workers=0,
+        project=str(args.runs.resolve()),
+        name="train",
+    )
+    print(f"Run settings: {model.trainer.save_dir / 'args.yaml'}")
+    print(f"Best checkpoint: {model.trainer.best}")
+
+
+def _evaluate(args, config):
+    from ultralytics import YOLO
+
+    model = YOLO(str(args.checkpoint), task="detect")
+    metrics = model.val(
+        data=str(config),
+        split="test",
+        imgsz=args.imgsz,
+        device=args.device,
+        workers=0,
+        project=str(args.runs.resolve()),
+        name="test",
+        plots=True,
+    )
+    report = {
+        "split": "test",
+        "checkpoint": str(args.checkpoint),
+        "metrics": {key: float(value) for key, value in metrics.results_dict.items()},
+    }
+    report_path = metrics.save_dir / "metrics.json"
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"Test metrics: {report_path}")
+
+
+def main(argv=None):
+    args = _parser().parse_args(argv)
+    if not _validate(args.dataset):
+        return 1
+    if args.command == "validate":
+        return 0
+
+    config = write_dataset_config(args.dataset)
+    if args.command == "train":
+        _train(args, config)
+    else:
+        _evaluate(args, config)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
