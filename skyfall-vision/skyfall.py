@@ -122,6 +122,10 @@ def main(argv=None):
         return 0
 
     config = write_dataset_config(args.dataset)
+    # Ultralytics hashes file sizes and paths, so same-size label edits can leave stale caches.
+    active_splits = ("train", "val") if args.command == "train" else ("test",)
+    for split in active_splits:
+        (config.parent / "labels" / f"{split}.cache").unlink(missing_ok=True)
     if args.command == "train":
         _train(args, config)
     else:

@@ -44,6 +44,17 @@ class DatasetTests(unittest.TestCase):
         _, errors = validate_dataset(self.root)
         self.assertTrue(any("appears in both train and val" in error for error in errors), errors)
 
+    def test_training_discards_train_and_val_label_caches(self):
+        caches = {split: self.root / "labels" / f"{split}.cache" for split in SPLITS}
+        for cache in caches.values():
+            cache.touch()
+        with patch("skyfall._train") as train:
+            self.assertEqual(main(["train", "--dataset", str(self.root)]), 0)
+        train.assert_called_once()
+        self.assertFalse(caches["train"].exists())
+        self.assertFalse(caches["val"].exists())
+        self.assertTrue(caches["test"].exists())
+
     def test_missing_pairs_and_stale_manifest(self):
         self.add_image("train", "unlabeled", "train", label=None)
         (self.root / "images" / "test" / "sky.jpg").unlink()
