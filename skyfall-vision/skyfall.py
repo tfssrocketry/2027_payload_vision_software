@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from dataset import validate_dataset, write_dataset_config
+from detector import load_detector, predict_image
 
 
 PRETRAINED_MODEL = "yolo11n.pt"
@@ -28,7 +29,6 @@ def _local_file(value):
 def _model_options(parser):
     parser.add_argument("--imgsz", type=_positive_int, default=640)
     parser.add_argument("--device", default="cpu", help="cpu or a GPU device such as 0")
-    parser.add_argument("--runs", type=Path, default=Path("runs"))
 
 
 def _parser():
@@ -37,13 +37,20 @@ def _parser():
     validate = commands.add_parser("validate", help="check dataset files, labels, and sessions")
     train = commands.add_parser("train", help="fine-tune YOLO11n using the train and val splits")
     evaluate = commands.add_parser("evaluate", help="evaluate a checkpoint on the test split")
+    predict = commands.add_parser("predict", help="write detections and an overlay for one image")
     for command in (validate, train, evaluate):
         command.add_argument("--dataset", type=Path, required=True, help="dataset root")
     for command in (train, evaluate):
+        command.add_argument("--runs", type=Path, default=Path("runs"))
+    for command in (train, evaluate, predict):
         _model_options(command)
+    for command in (evaluate, predict):
+        command.add_argument("--checkpoint", type=_local_file, required=True)
     train.add_argument("--epochs", type=_positive_int, default=30)
     train.add_argument("--seed", type=int, default=42)
-    evaluate.add_argument("--checkpoint", type=_local_file, required=True)
+    predict.add_argument("--image", type=_local_file, required=True)
+    predict.add_argument("--output", type=Path, required=True)
+    predict.add_argument("--conf", type=float, default=0.25)
     return parser
 
 
@@ -75,9 +82,7 @@ def _train(args, config):
 
 
 def _evaluate(args, config):
-    from ultralytics import YOLO
-
-    model = YOLO(str(args.checkpoint), task="detect")
+    model = load_detector(args.checkpoint)
     metrics = model.val(
         data=str(config),
         split="test",
@@ -100,6 +105,17 @@ def _evaluate(args, config):
 
 def main(argv=None):
     args = _parser().parse_args(argv)
+    if args.command == "predict":
+        detections = predict_image(
+            load_detector(args.checkpoint),
+            args.image,
+            imgsz=args.imgsz,
+            device=args.device,
+            conf=args.conf,
+            output=args.output,
+        )
+        print(f"Wrote {len(detections)} detection(s) to {args.output.resolve()}")
+        return 0
     if not _validate(args.dataset):
         return 1
     if args.command == "validate":

@@ -1,8 +1,13 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from dataset import SPLITS, validate_dataset, write_dataset_config
+from detector import predict_image
+from skyfall import main
 
 
 class DatasetTests(unittest.TestCase):
@@ -69,3 +74,61 @@ class DatasetTests(unittest.TestCase):
             "missing label unlabeled-negative.txt",
         ):
             self.assertTrue(any(message in error for error in errors), errors)
+
+
+class PredictionTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.image = self.root / "frame.jpg"
+        self.image.touch()
+        self.output = self.root / "prediction"
+
+    def model_with_boxes(self, coordinates, confidences):
+        boxes = SimpleNamespace(
+            xyxy=Mock(tolist=Mock(return_value=coordinates)),
+            conf=Mock(tolist=Mock(return_value=confidences)),
+        )
+        result = SimpleNamespace(
+            boxes=boxes, save=lambda filename: Path(filename).write_bytes(b"annotated")
+        )
+        return Mock(predict=Mock(return_value=[result]))
+
+    def test_cli_writes_pixel_boxes_and_annotated_image(self):
+        model = self.model_with_boxes([[13.5, 20.0, 55.0, 90.25]], [0.8])
+        checkpoint = self.root / "best.pt"
+        checkpoint.touch()
+        with patch("skyfall.load_detector", return_value=model) as load:
+            status = main([
+                "predict", "--checkpoint", str(checkpoint), "--image", str(self.image),
+                "--output", str(self.output), "--conf", "0.4",
+            ])
+        self.assertEqual(status, 0)
+        load.assert_called_once_with(checkpoint.resolve())
+        model.predict.assert_called_once_with(
+            source=str(self.image.resolve()), imgsz=640, device="cpu", conf=0.4, verbose=False
+        )
+        self.assertEqual(
+            json.loads((self.output / "detections.json").read_text(encoding="utf-8")),
+            {"detections": [{"box_xyxy": [13.5, 20.0, 55.0, 90.25], "confidence": 0.8}]},
+        )
+        self.assertTrue((self.output / "annotated.png").is_file())
+
+    def test_no_boxes_returns_and_writes_empty_list(self):
+        model = self.model_with_boxes([], [])
+        self.assertEqual(predict_image(model, self.image, output=self.output), [])
+        self.assertEqual(
+            json.loads((self.output / "detections.json").read_text(encoding="utf-8")),
+            {"detections": []},
+        )
+        self.assertTrue((self.output / "annotated.png").is_file())
+
+    def test_reused_detector_can_predict_without_writing_files(self):
+        model = self.model_with_boxes([], [])
+        pixels = object()
+        self.assertEqual(predict_image(model, pixels), [])
+        model.predict.assert_called_once_with(
+            source=pixels, imgsz=640, device="cpu", conf=0.25, verbose=False
+        )
+        self.assertFalse(self.output.exists())
